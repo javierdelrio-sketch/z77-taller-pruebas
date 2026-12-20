@@ -81,37 +81,63 @@ create or replace function public.z_txt(v text, n int) returns text language sql
 create or replace function public.z_num(v jsonb) returns numeric language sql immutable
 as $$ select case when jsonb_typeof(v)='number' then v::text::numeric when jsonb_typeof(v)='string' and v#>>'{}' ~ '^-?\d+(\.\d+)?$' then (v#>>'{}')::numeric else 0 end $$;
 
--- ¿Cabe una cita online de m minutos (mec minutos de mecánico) a la hora h del día f?
+-- Catálogo de operaciones (el guardado en Plantilla o, si no hay, el de serie)
+create or replace function public.z_ops() returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare it jsonb:=z_cfg('operaciones')->'items';
+begin
+  if jsonb_typeof(it)='array' and jsonb_array_length(it)>0 then return it; end if;
+  return '[{"id":"aceite","nombre":"Cambio de aceite y filtro","min":45,"mec":45,"modo":"online"},{"id":"revmenor","nombre":"Revisión menor / anual","min":90,"mec":90,"modo":"online"},{"id":"revmayor","nombre":"Revisión mayor","min":180,"mec":180,"modo":"online"},{"id":"neudel","nombre":"Neumático delantero","min":45,"mec":45,"modo":"online"},{"id":"neutras","nombre":"Neumático trasero","min":60,"mec":60,"modo":"online"},{"id":"neuambos","nombre":"Neumáticos delantero y trasero","min":90,"mec":90,"modo":"online"},{"id":"pastillas","nombre":"Pastillas de freno (un eje)","min":45,"mec":45,"modo":"online"},{"id":"liqfreno","nombre":"Líquido de frenos","min":60,"mec":60,"modo":"online"},{"id":"arrastre","nombre":"Kit de arrastre o cadena","min":90,"mec":90,"modo":"online"},{"id":"bateria","nombre":"Batería (sustitución)","min":30,"mec":30,"modo":"online"},{"id":"diagnosis","nombre":"Diagnosis o avería","min":120,"mec":120,"modo":"criba"},{"id":"preitv","nombre":"Pre-ITV","min":45,"mec":45,"modo":"online"},{"id":"accesorios","nombre":"Accesorios o montajes","min":60,"mec":60,"modo":"llamar"},{"id":"otra","nombre":"Otra cosa o no lo sé","min":60,"mec":60,"modo":"llamar"}]'::jsonb;
+end $$;
+
+-- Ficha de una cita con varias operaciones: suma de tiempos menos el solape; diagnosis sola y mínimo 120 min. null = no vale.
+create or replace function public.z_ficha(ids jsonb) returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare onl jsonb:=coalesce(z_cfg('online'),'{}'); cat jsonb:=z_ops(); o jsonb; idx text; m numeric:=0; k numeric:=0; mm numeric; kk numeric;
+  n int:=0; criba boolean:=false; hayA boolean:=false; nb int:=0; sol numeric; sa text[]; sb text[]; vistos text[]:='{}'; nombres text[]:='{}';
+begin
+  if jsonb_typeof(ids)<>'array' or jsonb_array_length(ids) not between 1 and 8 then return null; end if;
+  sa:=case when jsonb_typeof(onl->'solA')='array' then array(select jsonb_array_elements_text(onl->'solA')) else '{aceite,revmenor,revmayor}' end;
+  sb:=case when jsonb_typeof(onl->'solB')='array' then array(select jsonb_array_elements_text(onl->'solB')) else '{neudel,neutras,neuambos,pastillas}' end;
+  sol:=coalesce(case when onl ? 'solMin' then z_num(onl->'solMin') end,15);
+  for idx in select jsonb_array_elements_text(ids) loop
+    if idx = any(vistos) then continue; end if; vistos:=vistos||idx;
+    select x into o from jsonb_array_elements(cat) x where x->>'id'=idx limit 1;
+    if o is null or coalesce(o->>'activa','true')='false' or coalesce(o->>'modo','online') not in ('online','criba') then return null; end if;
+    mm:=case when z_num(o->'min')>0 then z_num(o->'min') when z_num(o->'horas')>0 then z_num(o->'horas')*60 else 60 end;
+    kk:=case when o ? 'mec' and z_num(o->'mec')>0 then z_num(o->'mec') else mm end;
+    if o->>'modo'='criba' then criba:=true; mm:=greatest(mm,120); kk:=greatest(kk,120); end if;
+    m:=m+mm; k:=k+kk; n:=n+1; nombres:=nombres||(o->>'nombre');
+    if idx = any(sa) then hayA:=true; elsif idx = any(sb) then nb:=nb+1; end if;
+  end loop;
+  if criba and n>1 then return null; end if;
+  if hayA then m:=m-nb*sol; k:=k-nb*sol; end if;
+  return jsonb_build_object('min',greatest(30,m)::int,'mec',greatest(15,k)::int,'criba',criba,'ids',to_jsonb(vistos),'nombre',array_to_string(nombres,' + '));
+end $$;
+
+-- ¿Cabe una entrega a la hora h del día f con mec minutos de carga prevista?
+-- La cita es la hora a la que el cliente deja la moto en recepción y una previsión de carga: no bloquea un mecánico ni un elevador a esa hora.
 create or replace function public.z_cabe(f date, h text, m int, mec int, hold text) returns boolean
 language plpgsql volatile security definer set search_path=public as $$
 declare onl jsonb:=coalesce(z_cfg('online'),'{}'); tal jsonb:=coalesce(z_cfg('taller'),'{}');
-  t int:=z_min(h); margen int:=coalesce(z_num(onl->'margen'),0)::int; elev int; ent int; capmin numeric; capsim int; usado numeric; maxrec int; x int; ra int; rc int; cierra int; n int;
-  ia int[]; ib int[]; im numeric[];
+  t int:=z_min(h); capmin numeric; usado numeric; maxrec int; ra int; rc int; ahora int;
 begin
   if t is null or f < z_hoy() or extract(dow from f)=0 then return false; end if;
   if position(f::text in coalesce(onl->>'festivos','2026-12-25, 2027-01-01, 2027-01-06'))>0 then return false; end if;
-  ra:=coalesce(z_min(tal->>'recD'),480); rc:=coalesce(z_min(tal->>'recH'),1080); cierra:=coalesce(z_min(tal->>'cierra'),960);
-  if t<ra or t>=rc or t+m>cierra+margen then return false; end if;
-  select count(*), coalesce(sum(case when extract(dow from f)=6 then z_num(data->'horasSab') else z_num(data->'horasDia') end),0)*60
-    into ent, capmin
+  ra:=coalesce(z_min(tal->>'recD'),480); rc:=coalesce(z_min(tal->>'recH'),1080);
+  if t<ra or t>=rc then return false; end if;
+  if f=z_hoy() then ahora:=extract(hour from now() at time zone 'Europe/Madrid')*60+extract(minute from now() at time zone 'Europe/Madrid'); if t<=ahora then return false; end if; end if;
+  select coalesce(sum(case when extract(dow from f)=6 then z_num(data->'horasSab') else z_num(data->'horasDia') end),0)*60
+    into capmin
     from docs mm where col='mecanicos' and coalesce(data->>'activo','true')<>'false' and coalesce(data->>'rol','mecanico')='mecanico'
       and (case when extract(dow from f)=6 then z_num(data->'horasSab') else z_num(data->'horasDia') end)>0
       and not exists(select 1 from docs v where v.col='vacaciones' and v.data->>'mec'=mm.id and coalesce(v.data->>'estado','aprobada')='aprobada' and f between (v.data->>'desde')::date and (v.data->>'hasta')::date);
-  elev:=nullif(z_num(onl->'elev'),0)::int; capsim:=least(ent, coalesce(elev,2)); if coalesce(capsim,0)<1 then return false; end if;
-  with iv as (
-    select z_min(data->>'hora') qa, z_min(data->>'hora')+(case when z_num(data->'min')>0 then z_num(data->'min') else greatest(30,z_num(data->'horas')*60) end)::int+margen qb,
-      case when z_num(data->'mecMin')>0 then z_num(data->'mecMin') else z_num(data->'horas')*60 end qm
-      from docs where col='citas' and data->>'fecha'=f::text and coalesce(data->>'hora','')<>'' and data->>'estado' in ('pendiente','confirmada','taller')
-    union all
-    select z_min(data->>'hora'), z_min(data->>'hora')+greatest(30,z_num(data->'min'))::int+margen, z_num(data->'mec')
-      from docs where col='retenciones' and data->>'fecha'=f::text and z_num(data->'exp')>z_ms() and id<>coalesce(hold,''))
-  select array_agg(iv.qa), array_agg(iv.qb), array_agg(iv.qm) into ia, ib, im from iv;
-  usado:=coalesce((select sum(v) from unnest(im) v),0); if usado+mec>capmin then return false; end if;
+  if coalesce(capmin,0)<=0 then return false; end if;
+  select coalesce(sum(case when z_num(data->'mecMin')>0 then z_num(data->'mecMin') else z_num(data->'horas')*60 end),0) into usado
+    from docs where col='citas' and data->>'fecha'=f::text and coalesce(data->>'hora','')<>'' and data->>'estado' in ('pendiente','confirmada','taller');
+  usado:=usado+coalesce((select sum(z_num(data->'mec')) from docs where col='retenciones' and data->>'fecha'=f::text and z_num(data->'exp')>z_ms() and id<>coalesce(hold,'')),0);
+  if usado+mec>capmin then return false; end if;
   maxrec:=coalesce(nullif(z_num(tal->'maxRecep'),0),2)::int;
-  if (select count(*) from unnest(ia) v where v=t)>=maxrec then return false; end if;
-  n:=coalesce(array_length(ia,1),0);
-  x:=t; while x < t+greatest(30,m)+margen loop
-    if (select count(*) from generate_subscripts(ia,1) k where ia[k]<=x and x<ib[k])>=capsim then return false; end if; x:=x+5; end loop;
+  if (select count(*) from docs where col='citas' and data->>'fecha'=f::text and z_min(data->>'hora')=t and data->>'estado' in ('pendiente','confirmada','taller'))
+   + (select count(*) from docs where col='retenciones' and data->>'fecha'=f::text and z_min(data->>'hora')=t and z_num(data->'exp')>z_ms() and id<>coalesce(hold,'')) >= maxrec then return false; end if;
   return true;
 end $$;
 
@@ -195,17 +221,20 @@ create or replace function public.cita_soltar(rid text) returns void language sq
 as $$ delete from docs where col='retenciones' and id=rid $$;
 
 create or replace function public.cita_pedir(p jsonb, hold text) returns jsonb language plpgsql security definer set search_path=public as $$
-declare f text:=p->>'fecha'; h text:=p->>'hora'; m int:=least(greatest(z_num(p->'min'),15),600)::int; mec int:=least(greatest(z_num(p->'mecMin'),0),600)::int; cod text; i text;
+declare f text:=p->>'fecha'; h text:=p->>'hora'; fi jsonb:=z_ficha(p->'ops'); m int; mec int; cod text; i text;
 begin
-  if coalesce(f,'') !~ '^\d{4}-\d{2}-\d{2}$' or z_min(h) is null or z_txt(p->>'cliente',80)='' or z_txt(p->>'tel',30)='' then return jsonb_build_object('ok',false,'error','datos'); end if;
+  if coalesce(f,'') !~ '^\d{4}-\d{2}-\d{2}$' or z_min(h) is null or z_txt(p->>'cliente',80)='' or z_txt(p->>'tel',30)=''
+     or z_txt(p->>'moto',80)='' or z_txt(p->>'matricula',15)='' then return jsonb_build_object('ok',false,'error','datos'); end if;
+  if fi is null then return jsonb_build_object('ok',false,'error','operaciones'); end if;
+  m:=(fi->>'min')::int; mec:=(fi->>'mec')::int;
   if coalesce(p->>'privacidad','')='' then return jsonb_build_object('ok',false,'error','privacidad'); end if;
   perform pg_advisory_xact_lock(hashtext('z77cita'||f));
   if not z_cabe(f::date,h,m,mec,hold) then return jsonb_build_object('ok',false,'error','ocupada'); end if;
   cod:='Z77-'||upper(left(md5(random()::text),4)); i:='o'||left(md5(random()::text||clock_timestamp()::text),12);
   insert into docs(col,id,data) values('citas',i,jsonb_build_object('estado','pendiente','origen','Online','creada',z_iso(),'fecha',f,'hora',h,'min',m,'mecMin',mec,'horas',round(mec/60.0,2),
-    'ops',case when jsonb_typeof(p->'ops')='array' then p->'ops' else '[]'::jsonb end,'trabajo',z_txt(p->>'trabajo',400),'cliente',z_txt(p->>'cliente',80),'tel',z_txt(p->>'tel',30),'email',z_txt(p->>'email',120),
+    'ops',fi->'ids','trabajo',z_txt(p->>'trabajo',400),'cliente',z_txt(p->>'cliente',80),'tel',z_txt(p->>'tel',30),'email',z_txt(p->>'email',120),
     'moto',z_txt(p->>'moto',80),'matricula',upper(z_txt(p->>'matricula',15)),'avisos',coalesce((p->>'avisos')::boolean,false),'codigo',cod,
-    'criba',coalesce((p->>'criba')::boolean,false),'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
+    'criba',(fi->>'criba')::boolean,'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
   delete from docs where col='retenciones' and id=coalesce(hold,'');
   return jsonb_build_object('ok',true,'codigo',cod);
 end $$;
