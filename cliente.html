@@ -207,7 +207,7 @@ button.big{min-height:64px;font-size:20px;padding:0 26px;background:var(--flu)!i
 </head>
 <body>
 <header>
-  <div class="top"><img class="lg" id="lgTop" alt="Z77"><span id="sub">Taller</span><span class="sp"></span><span id="fr"></span><span id="verComo"></span></div>
+  <div class="top"><img class="lg" id="lgTop" alt="Z77"><span id="sub">Control</span><span class="sp"></span><span id="fr"></span><span id="verComo"></span></div>
   <nav id="nav"></nav>
 </header>
 <main id="app"><p class="empty">Cargando el taller…</p></main>
@@ -239,6 +239,24 @@ const ROLV={admin:['hoy','carga','motos','citas','seguimiento','avisos','cliente
 const ROLN={mecanico:'Mecánico',recepcion:'Recepción',ventas:'Comercial',comrec:'Comercial y recepción',admin:'Administración'};
 let isOwner=false,me=null,verComo='',rolListo=false;
 const ESTADO={pendiente:'Por confirmar',confirmada:'Confirmada',taller:'En taller',terminada:'Terminada',entregada:'Entregada',anulada:'Anulada',rechazada:'Rechazada'};
+const MOTIVO={noshow:'No se presentó',cliente:'Anulada por el cliente',retirada:'Se la llevó sin terminar'};
+function estTxt(c){return c.estado==='anulada'&&MOTIVO[c.motivo]?MOTIVO[c.motivo]:(ESTADO[c.estado]||c.estado)}
+const QUITABLE=['pendiente','confirmada','taller','terminada'];
+function quitarBtn(c){return QUITABLE.includes(c.estado)&&rol()!=='mecanico'?`<button type="button" class="sm" data-a="quitar" data-id="${esc(c.id)}">Quitar de la agenda</button>`:''}
+function abrirQuitar(id){const c=S.citas[id];if(!c)return;const f=$('#frm');f.dataset.k='quitar';editId=id;const dentro=['taller','terminada'].includes(c.estado);
+  const op=(m,t,d)=>`<button type="button" class="opb" data-a="quitarOk" data-m="${m}" data-id="${esc(id)}"><b>${t}</b><small>${d}</small></button>`;
+  f.innerHTML=`<h2>Quitar de la agenda</h2><p class="m">${esc([c.hora,c.moto||'Moto',c.matricula,c.cliente].filter(Boolean).join(' · '))}</p>
+  <div class="opl">${dentro?op('retirada','Se la lleva sin terminar','La moto sale del taller sin acabar el trabajo. Se libera su carga y desaparece de Motos en taller.'):op('noshow','No se ha presentado','La cita queda como «No se presentó» en su historial y el hueco se libera.')+op('cliente','La anula el cliente','Ha avisado de que no viene. El hueco se libera.')}</div>
+  <label style="margin-top:10px">Nota (opcional)<input name="qnota" placeholder="${dentro?'Ej.: se la lleva a otro taller, pagó la diagnosis':'Ej.: avisó por WhatsApp'}"></label>
+  <details style="margin-top:14px"><summary class="m">Eliminar del todo (apuntada por error o duplicada)</summary><p class="note">Borra la cita y su historial. Úsalo solo para errores: para no presentados o motos retiradas, mejor las opciones de arriba, que dejan rastro.</p><button type="button" class="sm" style="border-color:#b3261e;color:#b3261e" data-a="quitarOk" data-m="borrar" data-id="${esc(id)}">Eliminar la cita</button></details>
+  <div class="row" style="margin-top:12px"><span class="sp"></span><button type="button" data-a="cerrar">Volver</button></div>`;
+  if(!$('#dlg').open)$('#dlg').showModal()}
+function quitarCita(id,m,nota){const c=S.citas[id];if(!c)return;const now=new Date().toISOString();
+  const res=list('reservas').filter(r=>r.activa&&r.cita===id);res.forEach(r=>put('reservas',r.id,{...S.reservas[r.id],activa:false,anulada:now}));
+  const back=()=>{res.forEach(r=>put('reservas',r.id,{...S.reservas[r.id],activa:true,anulada:''}))};
+  if(m==='borrar'){del('citas',id);undo=()=>{put('citas',id,c);back()};toast('Cita eliminada',true);return}
+  const n={...c,estado:'anulada',estadoAntes:c.estado,motivo:m,motivoNota:String(nota||'').trim(),anuladaEn:now,hist:[...(c.hist||[]),{f:m,h:now,por:quien(),txt:String(nota||'').trim()}]};delete n.avisoPend;
+  put('citas',id,n);undo=()=>{put('citas',id,c);back()};toast(MOTIVO[m]+(res.length?' · reservas de recambio liberadas':''),true)}
 const ORIGEN=['Online','Interna','WhatsApp','Web','Email','Teléfono','Mostrador','Aviso revisión'];
 const ACTIVAS=['confirmada','taller','terminada'];
 let db=null,mode='cargando',dia=hoy(),filtro='pendiente',borrarOk=false,editId=null,escala='dia',undo=null,D=null,justDragged=false,renderPend=false;
@@ -455,7 +473,7 @@ function avisoCli(c){const t=c.avisoPend;if(!t||!c.token)return'';const msg=t===
 function faseBar(c){const f=faseDe(c);if(c.estado==='confirmada')return`<div class="fases"><button type="button" class="sm pri" data-a="fase" data-f="recibida" data-id="${esc(c.id)}">Ha llegado la moto: recibida</button></div>`;
   if(!['taller','terminada'].includes(c.estado))return'';
   return`<div class="fases" role="group" aria-label="Estado de la moto">${FASES.map(x=>`<button type="button" class="sm ${x.k===f?'on':''} ${x.k==='piezas'&&piezasTarde(c)?'late':''}" data-a="fase" data-f="${x.k}" data-id="${esc(c.id)}" aria-pressed="${x.k===f}">${esc(fCorto(x.k))}</button>`).join('')}</div>`}
-function histHtml(c){const h=c.hist||[];if(!h.length)return'';return`<ol class="hist">${h.map(x=>`<li><b>${esc(hhmm(x.h))}</b> <span class="m">${esc(fDia(x.h.slice(0,10)))}</span> · ${esc(x.f==='recogida'?'Hora de recogida: '+(x.txt||''):x.f==='aviso'?'Mensaje enviado: '+(x.txt||''):x.f==='entregada'?'Entregada':fCorto(x.f))}${x.por?` <span class="m">(${esc(x.por)})</span>`:''}</li>`).join('')}</ol>`}
+function histHtml(c){const h=c.hist||[];if(!h.length)return'';return`<ol class="hist">${h.map(x=>`<li><b>${esc(hhmm(x.h))}</b> <span class="m">${esc(fDia(x.h.slice(0,10)))}</span> · ${esc(x.f==='recogida'?'Hora de recogida: '+(x.txt||''):x.f==='aviso'?'Mensaje enviado: '+(x.txt||''):x.f==='entregada'?'Entregada':x.f==='reactivada'?'Vuelve a la agenda':MOTIVO[x.f]?MOTIVO[x.f]+(x.txt?': '+x.txt:''):fCorto(x.f))}${x.por?` <span class="m">(${esc(x.por)})</span>`:''}</li>`).join('')}</ol>`}
 function recogidaTxt(c){const r=c.recogida;if(!r)return'';return(r.fecha===hoy()?'hoy':fDia(r.fecha,true))+' a las '+r.hora+(r.por==='cliente'?' (la eligió el cliente)':'')}
 function faseBox(c){if(!c||!['confirmada','taller','terminada','entregada'].includes(c.estado))return'';
   return`<div class="recb" id="faseBox"><div class="row"><b>Estado de la moto</b><span class="sp"></span>${c.token?`<button type="button" class="sm" data-a="verSeg" data-id="${esc(c.id)}">Ver lo que ve el cliente</button>${c.avisoPend?'':`<button type="button" class="sm" data-a="reenviar" data-id="${esc(c.id)}">Mandar enlace</button>`}`:''}</div>
@@ -500,7 +518,7 @@ function vMotos(){const act=list('citas').filter(c=>['taller','terminada'].inclu
   const tarde=act.filter(piezasTarde),rec=act.filter(c=>c.recogida&&c.recogida.fecha===H).sort((a,b)=>a.recogida.hora.localeCompare(b.recogida.hora)),sinHora=act.filter(c=>faseDe(c)==='lista'&&!c.recogida);
   const card=(c,extra)=>{const f=faseDe(c);return`<div class="card"><div class="h"><span class="t">${esc(c.moto||'Moto')}</span><span class="m">${esc(c.matricula||'')}</span><span class="sp"></span>${piezasTarde(c)?`<span class="chip ch-x">${esc(durTxt(c.piezasDesde))} esperando piezas</span>`:`<span class="chip">${esc(durTxt(desdeF(c)))} en este estado</span>`}</div>
     <div class="m">${esc(c.cliente||'')}${c.tel?' · '+esc(c.tel):''}${S.mecanicos[c.mecanico]?' · '+esc(S.mecanicos[c.mecanico].nombre):''}</div><p>${esc(opsTxt(c))}</p>${extra||''}${faseBar(c)}
-    <div class="acts">${c.avisoPend?`<button class="sm pri" data-a="aviso" data-id="${esc(c.id)}">${c.avisoPend==='lista'?'Avisar: lista':'Mandar enlace'}</button>`:''}${f==='lista'?`<button class="sm pri" data-a="estado" data-e="entregada" data-id="${esc(c.id)}">Entregada</button>`:''}<button class="sm" data-a="verSeg" data-id="${esc(c.id)}">Vista del cliente</button><button class="sm" data-a="editar" data-id="${esc(c.id)}">Ficha</button></div></div>`};
+    <div class="acts">${c.avisoPend?`<button class="sm pri" data-a="aviso" data-id="${esc(c.id)}">${c.avisoPend==='lista'?'Avisar: lista':'Mandar enlace'}</button>`:''}${f==='lista'?`<button class="sm pri" data-a="estado" data-e="entregada" data-id="${esc(c.id)}">Entregada</button>`:''}<button class="sm" data-a="verSeg" data-id="${esc(c.id)}">Vista del cliente</button><button class="sm" data-a="editar" data-id="${esc(c.id)}">Ficha</button>${quitarBtn(c)}</div></div>`};
   const recExtra=c=>{const p=c.prep||{};return`<p><span class="chip e-terminada">Recogida ${esc(c.recogida.hora)}</span> <button class="sm ${p.moto?'pri':''}" data-a="prep" data-k="moto" data-id="${esc(c.id)}">${p.moto?'✓ ':''}Moto preparada</button> <button class="sm ${p.factura?'pri':''}" data-a="prep" data-k="factura" data-id="${esc(c.id)}">${p.factura?'✓ ':''}Factura hecha</button></p>`};
   const horaSel=c=>`<label class="m" style="display:flex;gap:6px;align-items:center">Hora que dice el cliente <select class="sm" style="width:auto;min-height:36px" data-a="rcManual" data-id="${esc(c.id)}"><option value="">—</option>${(diasRecogida()[0]?.hs||[]).map(h=>`<option>${h}</option>`).join('')}</select></label>`;
   const cols=FASES.map(F=>{const cs=act.filter(c=>faseDe(c)===F.k).sort((a,b)=>String(desdeF(a)).localeCompare(String(desdeF(b))));return`<section class="blk"><h2>${esc(F.n)} (${cs.length})</h2><div class="list">${cs.map(c=>card(c)).join('')||'<p class="empty">Ninguna.</p>'}</div></section>`}).join('');
@@ -659,7 +677,7 @@ async function bootSupa(timer){const H=new URLSearchParams(location.hash.slice(1
   if(error){clearTimeout(timer);mode='error';render();return false}
   if(!r){clearTimeout(timer);mode='sinacceso';render();return false}
   isOwner=r==='admin';me=session.user.id;db=dbSupa();ASSETS=assetsSupa();return true}
-function vLogin(){const reset=mode==='nuevaclave';return`<div class="cli" style="margin-top:20px"><div class="clh"><img class="lg" src="${LOGO}" alt="Z77"><span>Taller · entorno de pruebas</span></div><div class="clb">
+function vLogin(){const reset=mode==='nuevaclave';return`<div class="cli" style="margin-top:20px"><div class="clh"><img class="lg" src="${LOGO}" alt="Z77"><span>Control · entorno de pruebas</span></div><div class="clb">
   ${reset?`<h2>Nueva contraseña</h2><form id="fClave" class="clf"><label>Contraseña nueva<input type="password" name="pw" minlength="6" required autocomplete="new-password"></label><button class="pri big">Guardar</button></form>`
   :mode==='sinacceso'?`<h2>Sin acceso todavía</h2><p>Has entrado como <b>${esc(MIEMAIL)}</b>, pero esta cuenta aún no es del equipo. Pide al administrador que la añada en Plantilla › Accesos y vuelve a entrar.</p><button data-a="salir">Salir</button>`
   :`<h2>Entrar</h2><form id="fLogin" class="clf"><label>Email<input type="email" name="email" required autocomplete="username"></label><label>Contraseña<input type="password" name="pw" minlength="6" required autocomplete="current-password"></label><button class="pri big" value="entrar">Entrar</button><button value="alta">Crear cuenta</button><button value="olvido" formnovalidate class="sm">He olvidado la contraseña</button></form><p class="note">La primera cuenta que entra queda como administrador. Las demás entran cuando el administrador las añade en Plantilla › Accesos.</p>`}
@@ -868,7 +886,7 @@ function secJornada(){const R=jornada();return`<section class="blk"><h2>Registro
 function render(){
   if(D&&D.on){renderPend=true;return}
   if(CLIENTE){$('#app').innerHTML=vPublico();return}
-  if(['login','sinacceso','nuevaclave'].includes(mode)){$('#nav').innerHTML='';$('#fr').innerHTML='';$('#verComo').innerHTML='';$('#sub').textContent='Taller';$('#app').innerHTML=vLogin();$('#foot').innerHTML='';return}
+  if(['login','sinacceso','nuevaclave'].includes(mode)){$('#nav').innerHTML='';$('#fr').innerHTML='';$('#verComo').innerHTML='';$('#sub').textContent='Control';$('#app').innerHTML=vLogin();$('#foot').innerHTML='';return}
   const R=rol(),vs=ROLV[R];if(!rolListo&&mode!=='local'){$('#app').innerHTML='<p class="empty">Cargando…</p>';return}if(!vs.includes(view))view=vs[0];
   const pend=list('citas').filter(c=>c.estado==='pendiente').length;
   const venc=avisosLista().filter(m=>m.prox<=hoy()&&!m.avisadoReciente).length;
@@ -908,8 +926,8 @@ function cardCita(c,showFecha){
   if(c.estado==='entregada'&&!c.resena)acts.push(`<button class="sm pri" data-a="pedirResena" data-id="${esc(c.id)}">¿Pedir reseña?</button>`);
   acts.push(waChat(c.tel));
   acts.push(`<button class="sm" data-a="editar" data-id="${esc(c.id)}">Ficha</button>`);
-  if(['pendiente','confirmada'].includes(c.estado))acts.push(`<button class="sm" data-a="estado" data-e="anulada" data-id="${esc(c.id)}">Anular</button>`);
-  return`<div class="card"><div class="h"><span class="hnd" data-drag="${esc(c.id)}" title="Arrastrar" aria-label="Arrastrar">⠿</span><span class="t">${esc(c.hora||'')} ${esc(c.moto||'Moto')}</span><span class="m">${esc(c.matricula||'')}</span><span class="sp"></span>${c.origen==='Online'?`<span class="chip e-taller">Online${c.criba?' · criba':''}</span>`:''}${c.resena?`<span class="chip">${c.resena==='pedida'?'Reseña pedida':'Sin reseña'}</span>`:''}${viva&&!c.presOk?'<span class="chip ch-w">Presupuesto sin aprobar</span>':''}${rg==='tarde'?'<span class="chip ch-x">Entrega retrasada</span>':rg==='riesgo'?'<span class="chip ch-w">Entrega en riesgo</span>':''}${c.recogida&&c.estado==='terminada'?`<span class="chip e-terminada">Recoge ${esc(c.recogida.fecha===hoy()?'hoy':fDia(c.recogida.fecha))} ${esc(c.recogida.hora)}</span>`:''}${piezasTarde(c)?'<span class="chip ch-x">Piezas: demasiado tiempo</span>':''}${rcChip(c)}<span class="chip e-${esc(c.estado)}">${esc(['taller','terminada'].includes(c.estado)?fCorto(faseDe(c)):ESTADO[c.estado]||c.estado)}</span></div>
+  if(quitarBtn(c))acts.push(quitarBtn(c));
+  return`<div class="card"><div class="h"><span class="hnd" data-drag="${esc(c.id)}" title="Arrastrar" aria-label="Arrastrar">⠿</span><span class="t">${esc(c.hora||'')} ${esc(c.moto||'Moto')}</span><span class="m">${esc(c.matricula||'')}</span><span class="sp"></span>${c.origen==='Online'?`<span class="chip e-taller">Online${c.criba?' · criba':''}</span>`:''}${c.resena?`<span class="chip">${c.resena==='pedida'?'Reseña pedida':'Sin reseña'}</span>`:''}${viva&&!c.presOk?'<span class="chip ch-w">Presupuesto sin aprobar</span>':''}${rg==='tarde'?'<span class="chip ch-x">Entrega retrasada</span>':rg==='riesgo'?'<span class="chip ch-w">Entrega en riesgo</span>':''}${c.recogida&&c.estado==='terminada'?`<span class="chip e-terminada">Recoge ${esc(c.recogida.fecha===hoy()?'hoy':fDia(c.recogida.fecha))} ${esc(c.recogida.hora)}</span>`:''}${piezasTarde(c)?'<span class="chip ch-x">Piezas: demasiado tiempo</span>':''}${rcChip(c)}<span class="chip e-${esc(c.estado)}">${esc(['taller','terminada'].includes(c.estado)?fCorto(faseDe(c)):estTxt(c))}</span></div>
   <div class="m">${esc(c.cliente||'')}${c.tel?' · '+esc(c.tel):''} · ${esc(c.origen||'')}${showFecha?' · '+esc(c.fecha?fDia(c.fecha)+(c.hora?' '+c.hora:''):'Sin fecha'):''}${m&&showFecha?' · '+esc(m.nombre):''}</div>
   <p>${esc(c.trabajo||'')} <b>${h1(+c.horas||0)}</b>${+c.presupuesto?` · ${eur(totalCita(c))}`:''}${c.pref&&c.estado==='pendiente'?`<br><span class="m">Prefiere: ${esc(c.pref)}</span>`:''}${['confirmada','taller','terminada'].includes(c.estado)&&ent?`<br><span class="m">Entrega prevista: ${esc(fEnt(ent))}</span>`:''}</p>${ampHtml(c,true)}${['taller','terminada'].includes(c.estado)?faseBar(c):''}<div class="acts">${acts.join('')}</div></div>`;
 }
@@ -918,7 +936,7 @@ function rango(){if(escala==='dia')return[dia];if(escala==='semana'){const L=lun
 function cls(p){return p>1?'x':p>=.9?'w':''}
 function mini(c,full){const m=S.mecanicos[c.mecanico];return`<div class="mini e2-${esc(c.estado)}" data-drag="${esc(c.id)}" data-a="editar" data-id="${esc(c.id)}"><b>${esc(c.hora||'')}</b> ${esc(c.moto||'Moto')}${full?`<span>${esc(c.cliente||'')} · ${h1(+c.horas||0)}${m?' · '+esc(m.nombre):' · sin asignar'}</span>`:''}</div>`}
 function estadosAgenda(){const ds=citasDia(dia).filter(c=>['confirmada','taller','terminada'].includes(c.estado)),otras=dia===hoy()?list('citas').filter(c=>['taller','terminada'].includes(c.estado)&&c.fecha!==dia):[],all=[...ds,...otras];if(!all.length)return'';
-  return`<section class="blk"><h2>Estado de las motos${dia===hoy()?' (de hoy y las que siguen dentro)':''}</h2><p class="note">Un toque cambia el estado y apunta la hora.</p>${all.map(c=>`<div class="frow"><b>${esc(c.fecha!==dia?fDia(c.fecha):c.hora||'')} ${esc(c.moto||'Moto')}</b><span class="m">${esc(c.cliente||'')}</span>${c.avisoPend?`<button class="sm pri" data-a="aviso" data-id="${esc(c.id)}">${c.avisoPend==='lista'?'Avisar: lista':'Mandar enlace'}</button>`:''}${faseBar(c)}</div>`).join('')}</section>`}
+  return`<section class="blk"><h2>Estado de las motos${dia===hoy()?' (de hoy y las que siguen dentro)':''}</h2><p class="note">Un toque cambia el estado y apunta la hora.</p>${all.map(c=>`<div class="frow"><b>${esc(c.fecha!==dia?fDia(c.fecha):c.hora||'')} ${esc(c.moto||'Moto')}</b><span class="m">${esc(c.cliente||'')}</span>${c.avisoPend?`<button class="sm pri" data-a="aviso" data-id="${esc(c.id)}">${c.avisoPend==='lista'?'Avisar: lista':'Mandar enlace'}</button>`:''}${faseBar(c)}${quitarBtn(c)}</div>`).join('')}</section>`}
 function vCarga(){
   const R=rango(),enTaller=list('citas').filter(c=>c.estado==='taller').length;
   let cp=0,hs=0;R.forEach(f=>{const c=carga(f);cp+=c.cp;hs+=c.hs});const p=cp?hs/cp:(hs?9:0);
@@ -1065,7 +1083,7 @@ function vMiDia(){
   const e=yo();if(!e)return'';const cs=citasDia(dia).filter(c=>c.mecanico===e.id),c0=carga(dia,e.id),aus=ausencia(e.id,dia);
   const enTaller=list('citas').filter(c=>c.mecanico===e.id&&['taller','terminada'].includes(c.estado)&&c.fecha!==dia);
   const card=c=>{const l=waLink(c.tel,`Hola ${c.cliente||''}, soy ${e.nombre} del taller de Z77. Te escribo por tu ${c.moto||'moto'}${c.matricula?' ('+c.matricula+')':''}: `);
-    return`<div class="card"><div class="h"><span class="t">${esc(c.hora||'')} ${esc(c.moto||'Moto')}</span><span class="m">${esc(c.matricula||'')}</span><span class="sp"></span><span class="chip e-${esc(c.estado)}">${esc(['taller','terminada'].includes(c.estado)?fCorto(faseDe(c)):ESTADO[c.estado]||c.estado)}</span></div>
+    return`<div class="card"><div class="h"><span class="t">${esc(c.hora||'')} ${esc(c.moto||'Moto')}</span><span class="m">${esc(c.matricula||'')}</span><span class="sp"></span><span class="chip e-${esc(c.estado)}">${esc(['taller','terminada'].includes(c.estado)?fCorto(faseDe(c)):estTxt(c))}</span></div>
     <div class="m">${esc(c.cliente||'')}${c.km?' · '+esc(c.km)+' km':''}${c.fecha!==dia?' · '+esc(fDia(c.fecha)):''}</div><p>${esc(c.trabajo||'')} <b>${h1(+c.horas||0)}</b></p>
     ${!c.presOk&&['confirmada','taller'].includes(c.estado)?'<p class="hint">Presupuesto sin aprobar todavía: no empieces hasta que recepción lo confirme.</p>':''}${ampHtml(c,false)}${c.entrega?`<p class="m">Entrega prevista: ${esc(fEnt(c.entrega))}</p>`:''}
     <div class="acts">${c.estado==='taller'?`${faseDe(c)==='lavado'?'<span class="chip e-terminada">Terminada: a lavado</span>':`<button class="sm pri" data-a="fase" data-f="lavado" data-id="${esc(c.id)}">Trabajo terminado: a lavado</button>`}${faseDe(c)==='piezas'?`<button class="sm" data-a="fase" data-f="espTaller" data-id="${esc(c.id)}">Ya tengo las piezas</button>`:faseDe(c)!=='lavado'?`<button class="sm" data-a="fase" data-f="piezas" data-id="${esc(c.id)}">Espera piezas</button>`:''}<button class="sm" data-a="ampliar" data-id="${esc(c.id)}">Proponer ampliación</button>`:''}${['confirmada','taller'].includes(c.estado)?`<button class="sm" data-a="sacarRec" data-id="${esc(c.id)}">Sacar recambio</button>`:''}${l?`<a class="btn sm wa" href="${esc(l)}" target="_blank" rel="noopener">${WA} Escribir al cliente</a>`:''}</div></div>`};
@@ -1095,8 +1113,9 @@ function abrirCita(id,pre){
   <p class="note" style="margin-top:-4px">Si dejas la entrega vacía, se calcula sola con la hora de recepción y las horas estimadas.</p>
   <label class="chk"><input type="checkbox" name="avisos" ${c.avisos?'checked':''}> Acepta recibir avisos de mantenimiento</label>
   ${id?faseBox({...c,id}):''}
+  ${id&&c.estado==='anulada'?`<div class="recb"><div class="row"><b>${esc(estTxt(c))}</b><span class="m">${c.anuladaEn?esc(fDia(String(c.anuladaEn).slice(0,10))+' '+hhmm(c.anuladaEn)):''}</span><span class="sp"></span>${rol()!=='mecanico'?`<button type="button" class="sm" data-a="reactivar" data-id="${esc(id)}">Volver a la agenda</button>`:''}</div>${c.motivoNota?`<p class="m">${esc(c.motivoNota)}</p>`:''}${histHtml(c)}</div>`:''}
   ${id&&rol()!=='mecanico'?`<div class="recb"><b>Recambios cargados a esta cita</b>${bloqueOR('c:'+id,false)}${list('reservas').filter(r=>r.activa&&r.cita===id).map(r=>`<p class="m">Reservado: ${+r.cant} × ${esc(S.articulos[r.art]?.desc||'')}</p>`).join('')}<p class="note">No se suma al presupuesto de la cita: revísalo y decide si lo añades.</p></div>`:''}
-  <div class="row"><button type="button" data-a="cerrar">Cancelar</button><span class="sp"></span><button type="submit" value="guardar">${id?'Guardar':'Guardar por confirmar'}</button>${c.estado==='pendiente'?'<button type="submit" class="pri" value="confirmar">Confirmar cita</button>':''}</div>`;
+  <div class="row"><button type="button" data-a="cerrar">Cancelar</button>${id?quitarBtn({...c,id}):''}<span class="sp"></span><button type="submit" value="guardar">${id?'Guardar':'Guardar por confirmar'}</button>${c.estado==='pendiente'?'<button type="submit" class="pri" value="confirmar">Confirmar cita</button>':''}</div>`;
   $('#dlg').showModal();pintarHint();
 }
 function pintarHint(){const f=$('#frm').fecha?.value,sel=$('#frm').mecanico,sl=$('#slots');if(!f||!sel){if($('#hint'))$('#hint').textContent='Elige una fecha para ver la carga de ese día.';if(sl)sl.innerHTML='';return}
@@ -1289,6 +1308,9 @@ document.addEventListener('click',e=>{
   else if(a==='estado'&&b.dataset.e==='taller'){setFase(id,'recibida')}
   else if(a==='estado'&&b.dataset.e==='terminada'){setFase(id,'lavado')}
   else if(a==='fase'){setFase(id,b.dataset.f)}
+  else if(a==='quitar'){abrirQuitar(id)}
+  else if(a==='reactivar'){const c=S.citas[id];if(!c)return;const n={...c,estado:c.estadoAntes||'pendiente',hist:[...(c.hist||[]),{f:'reactivada',h:new Date().toISOString(),por:quien()}]};delete n.motivo;delete n.motivoNota;delete n.anuladaEn;delete n.estadoAntes;put('citas',id,n);undo=()=>put('citas',id,c);$('#dlg').close();toast('De vuelta en la agenda',true)}
+  else if(a==='quitarOk'){const nota=$('#frm')?.qnota?.value||'';$('#dlg').close();quitarCita(id,b.dataset.m,nota)}
   else if(a==='aviso'){abrirAviso(id)}
   else if(a==='avisoLista'||a==='reenviar'){const c=S.citas[id];if(!c)return;const n={...c,avisoPend:a==='avisoLista'?'lista':'enlace'};if(!n.token)n.token=nuevoToken();put('citas',id,n);if($('#dlg').open&&$('#faseBox')&&editId===id)refrescarAviso(id);else abrirAviso(id)}
   else if(a==='avisoEnv'){setTimeout(()=>{const c=S.citas[id];if(!c||!c.avisoPend)return;const now=new Date().toISOString(),n={...c,hist:[...(c.hist||[]),{f:'aviso',h:now,txt:c.avisoPend==='lista'?'lista para recoger':'enlace de seguimiento',por:quien()}]};n[c.avisoPend==='lista'?'avisoLista':'avisoEnlace']=now;delete n.avisoPend;put('citas',id,n);refrescarAviso(id);toast('Apuntado como enviado')},b.tagName==='A'?400:0)}
