@@ -643,10 +643,12 @@ function dbSupa(){const subs={};let all=null,loading=null;
     doc:id=>({async set(o){const{error}=await SB.from('docs').upsert({col:c,id,data:o,updated_at:new Date().toISOString()});if(error)throw fail(error);if(all)(all[c]=all[c]||{})[id]=o},
       async delete(){const{error}=await SB.from('docs').delete().match({col:c,id});if(error)throw fail(error);if(all&&all[c])delete all[c][id]}})})}}
 function assetsSupa(){return{async upload(blob){const path=(crypto.randomUUID?crypto.randomUUID():uid()+uid())+'.jpg';const{error}=await SB.storage.from('fotos').upload(path,blob,{contentType:'image/jpeg'});if(error)throw new Error(error.message);return{id:path,url:SB.storage.from('fotos').getPublicUrl(path).data.publicUrl}}}}
-async function bootSupa(timer){SB=window.supabase.createClient(SUPA.url,SUPA.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+async function bootSupa(timer){const H=new URLSearchParams(location.hash.slice(1)+'&'+location.search.slice(1)),REC=H.get('type')==='recovery',HERR=H.get('error_description')||H.get('error');SB=window.supabase.createClient(SUPA.url,SUPA.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
   SB.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){mode='nuevaclave';render()}});
   const{data:{session}}=await SB.auth.getSession();
+  if(HERR&&!session){history.replaceState(null,'',location.pathname);LOGMSG='El enlace del correo ha caducado o ya se usó. Escribe tu email y pulsa otra vez «He olvidado la contraseña» para recibir uno nuevo; ábrelo nada más llegar.'}
   if(!session){clearTimeout(timer);mode='login';render();return false}
+  if(REC||mode==='nuevaclave'){clearTimeout(timer);history.replaceState(null,'',location.pathname);mode='nuevaclave';LOGMSG='';render();return false}
   MIEMAIL=session.user.email||'';const{data:r,error}=await SB.rpc('entrar');
   if(error){clearTimeout(timer);mode='error';render();return false}
   if(!r){clearTimeout(timer);mode='sinacceso';render();return false}
@@ -1126,7 +1128,7 @@ document.addEventListener('submit',async e=>{
     if(v==='olvido'){if(!em){LOGMSG='Escribe tu email y vuelve a pulsar.';render();return}const{error}=await SB.auth.resetPasswordForEmail(em,{redirectTo:location.href.split('#')[0].split('?')[0]});LOGMSG=error?sbErr(error):'Te hemos mandado un correo para cambiar la contraseña.';render();return}
     if(v==='alta'){const{data,error}=await SB.auth.signUp({email:em,password:pw,options:{emailRedirectTo:location.href.split('#')[0].split('?')[0]}});if(error){LOGMSG=sbErr(error);render();return}if(data.session){location.reload();return}LOGMSG='Te hemos mandado un correo para confirmar la cuenta. Ábrelo, confirma y vuelve aquí para entrar.';render();return}
     const{error}=await SB.auth.signInWithPassword({email:em,password:pw});if(error){LOGMSG=sbErr(error);render();return}location.reload();return}
-  if(f.id==='fClave'){e.preventDefault();const{error}=await SB.auth.updateUser({password:f.pw.value});if(error){LOGMSG=sbErr(error);render();return}location.href=location.href.split('#')[0];return}
+  if(f.id==='fClave'){e.preventDefault();const{error}=await SB.auth.updateUser({password:f.pw.value});if(error){LOGMSG=sbErr(error);render();return}location.replace(location.pathname);return}
   if(f.id==='fAcc'){e.preventDefault();const d=Object.fromEntries(new FormData(f));const{error}=await SB.from('staff').upsert({email:d.email.trim().toLowerCase(),rol:d.rol});if(error){toast('No se ha podido dar acceso');return}STAFF=null;toast('Acceso dado a '+d.email.trim());render();return}
   if(f.id==='fVO'){e.preventDefault();const d=Object.fromEntries(new FormData(f));put('vo',uid(),{moto:d.moto.trim(),anio:d.anio,km:d.km,matricula:d.matricula,coste:+d.coste||0,reacond:+d.reacond||0,precio:+d.precio||0,estado:+d.reacond?'reacond':'venta',entrada:hoy()});f.reset();toast('Moto añadida al stock');return}
   if(f.id==='fCont'){e.preventDefault();const d=Object.fromEntries(new FormData(f));if(!d.nombre&&!d.tel&&!d.motivo){toast('Apunta al menos el nombre, el teléfono o qué quiere');return}put('contactos',uid(),{canal:d.canal,nombre:d.nombre.trim(),tel:d.tel.trim(),motivo:d.motivo.trim(),recibido:new Date().toISOString()});f.reset();toast('Contacto apuntado');return}
