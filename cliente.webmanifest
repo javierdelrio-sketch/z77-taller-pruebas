@@ -1,0 +1,1 @@
+{"name": "Z77 Cita", "short_name": "Z77 Cita", "start_url": "cliente.html", "scope": "./", "display": "standalone", "background_color": "#1d2124", "theme_color": "#1d2124", "icons": [{"src": "icono-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "icono-512.png", "sizes": "512x512", "type": "image/png"}]}
