@@ -281,12 +281,17 @@ begin
   m:=(fi->>'min')::int; mec:=(fi->>'mec')::int;
   if coalesce(p->>'privacidad','')='' then return jsonb_build_object('ok',false,'error','privacidad'); end if;
   perform pg_advisory_xact_lock(hashtext('z77cita'||f));
+  -- Si la misma solicitud ya entró (reintento tras un corte), se devuelve la que hay: nunca se duplica
+  if length(coalesce(p->>'rq',''))>=12 then
+    select data->>'codigo' into cod from docs where col='citas' and data->>'rq'=p->>'rq' limit 1;
+    if cod is not null then delete from docs where col='retenciones' and id=coalesce(hold,''); return jsonb_build_object('ok',true,'codigo',cod); end if;
+  end if;
   if not z_cabe(f::date,h,m,mec,hold) then return jsonb_build_object('ok',false,'error','ocupada'); end if;
   cod:='Z77-'||upper(left(md5(random()::text),4)); i:='o'||left(md5(random()::text||clock_timestamp()::text),12);
   insert into docs(col,id,data) values('citas',i,jsonb_build_object('estado','pendiente','origen','Online','creada',z_iso(),'fecha',f,'hora',h,'min',m,'mecMin',mec,'horas',round(mec/60.0,2),
     'ops',fi->'ids','trabajo',z_txt(p->>'trabajo',400),'cliente',z_txt(p->>'cliente',80),'tel',z_txt(p->>'tel',30),'email',z_txt(p->>'email',120),
     'moto',z_txt(p->>'moto',80),'matricula',upper(z_txt(p->>'matricula',15)),'avisos',coalesce((p->>'com')::boolean,false),'com',coalesce((p->>'com')::boolean,false),'comVer',z_txt(p->>'comVer',40),'codigo',cod,
-    'criba',(fi->>'criba')::boolean,'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
+    'criba',(fi->>'criba')::boolean,'rq',left(coalesce(p->>'rq',''),40),'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
   delete from docs where col='retenciones' and id=coalesce(hold,'');
   if coalesce((p->>'com')::boolean,false) then perform z_cons(p->>'tel',p->>'cliente','Cita online',p->>'comTxt',p->>'comVer'); end if;
   return jsonb_build_object('ok',true,'codigo',cod);
