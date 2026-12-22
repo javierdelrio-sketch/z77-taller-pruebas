@@ -1,4 +1,4 @@
--- Z77 Taller · entorno de pruebas en Supabase
+-- SOC · Sistema de Operaciones y Clientes (Z77) · entorno de pruebas en Supabase
 -- Pega TODO este texto en SQL Editor y pulsa Run. Se puede volver a ejecutar sin romper nada.
 
 -- 1. Tablas
@@ -48,8 +48,9 @@ drop policy if exists docs_cambiar on public.docs;
 drop policy if exists docs_borrar on public.docs;
 create policy docs_ver on public.docs for select to authenticated using (public.es_staff() and (col<>'costes' or public.es_admin()));
 create policy docs_crear on public.docs for insert to authenticated with check (public.es_staff() and (col<>'costes' or public.es_admin()));
-create policy docs_cambiar on public.docs for update to authenticated using (public.es_staff() and (col<>'costes' or public.es_admin())) with check (public.es_staff() and (col<>'costes' or public.es_admin()));
-create policy docs_borrar on public.docs for delete to authenticated using (public.es_staff() and (col<>'costes' or public.es_admin()));
+create policy docs_cambiar on public.docs for update to authenticated using (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin())) with check (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin()));
+create policy docs_borrar on public.docs for delete to authenticated using (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin()));
+-- Fotos de recepción y de ampliaciones: el equipo las sube; solo administración las cambia o borra (sirven de prueba)
 drop policy if exists staff_ver on public.staff;
 drop policy if exists staff_admin on public.staff;
 create policy staff_ver on public.staff for select to authenticated using (public.es_staff());
@@ -67,7 +68,7 @@ insert into storage.buckets(id,name,public) values('fotos','fotos',true) on conf
 drop policy if exists z77_fotos_subir on storage.objects;
 drop policy if exists z77_fotos_borrar on storage.objects;
 create policy z77_fotos_subir on storage.objects for insert to authenticated with check (bucket_id='fotos' and public.es_staff());
-create policy z77_fotos_borrar on storage.objects for delete to authenticated using (bucket_id='fotos' and public.es_staff());
+create policy z77_fotos_borrar on storage.objects for delete to authenticated using (bucket_id='fotos' and public.es_admin());
 
 -- 6. Ayudas internas
 create or replace function public.z_cfg(k text) returns jsonb language sql stable security definer set search_path=public
@@ -151,9 +152,12 @@ begin
   if not found or coalesce(c.data->>'estado','') not in ('taller','terminada','entregada') then return null; end if;
   d:=c.data;
   return jsonb_build_object('moto',d->>'moto','estado',d->>'estado','fase',d->>'fase','llegada',d->>'llegada','ops',case when jsonb_typeof(d->'ops')='array' then d->'ops' else '[]'::jsonb end,'trabajo',d->>'trabajo',
-    'hist',(select coalesce(jsonb_agg(jsonb_build_object('f',h->>'f','h',h->>'h')),'[]') from jsonb_array_elements(case when jsonb_typeof(d->'hist')='array' then d->'hist' else '[]'::jsonb end) h where h->>'f' in ('recibida','espTaller','piezas','lavado','lista')),
+    'hist',(select coalesce(jsonb_agg(jsonb_build_object('f',h->>'f','h',h->>'h')),'[]') from jsonb_array_elements(case when jsonb_typeof(d->'hist')='array' then d->'hist' else '[]'::jsonb end) h where h->>'f' in ('recibida','espTaller','reparacion','piezas','lavado','lista')),
     'piezasDesde',d->>'piezasDesde','recogida',d->'recogida',
-    'oferta',case when jsonb_typeof(d->'oferta')='object' and d->'oferta'->>'estado' in ('aprobada','enviada','interesado','reparar') then d->'oferta' else null end,
+    'amps',(select coalesce(jsonb_agg(jsonb_build_object('i',k-1,'desc',a->>'desc','importe',z_num(a->'importe'),'horas',z_num(a->'horas'),'estado',a->>'estado','enviada',a->>'enviada','resp',a->>'resp','fotosCli',coalesce((a->>'fotosCli')::boolean,true),'fotos',case when coalesce((a->>'fotosCli')::boolean,true) and jsonb_typeof(a->'fotos')='array' then a->'fotos' else '[]'::jsonb end) order by k),'[]')
+      from jsonb_array_elements(case when jsonb_typeof(d->'ampliaciones')='array' then d->'ampliaciones' else '[]'::jsonb end) with ordinality x(a,k)
+      where coalesce(a->>'enviada','')<>'' and a->>'estado' in ('pendiente','aprobada','rechazada')),
+    'oferta',case when jsonb_typeof(d->'oferta')='object' and d->'oferta'->>'estado' in ('enviada','interesado','reparar') then d->'oferta' else null end,
     'cfg',jsonb_build_object('taller',z_cfg('taller'),'operaciones',z_cfg('operaciones'),'online',jsonb_build_object('festivos',z_cfg('online')->'festivos')));
 end $$;
 
@@ -177,7 +181,7 @@ begin
   if t is null or length(t)<20 or r not in ('interesado','reparar') then return false; end if;
   select * into c from docs where col='citas' and data->>'token'=t limit 1 for update;
   if not found then return false; end if;
-  o:=c.data->'oferta'; if o is null or jsonb_typeof(o)<>'object' or coalesce(o->>'estado','') not in ('aprobada','enviada') then return false; end if;
+  o:=c.data->'oferta'; if o is null or jsonb_typeof(o)<>'object' or coalesce(o->>'estado','')<>'enviada' then return false; end if;
   update docs set data=jsonb_set(data,'{oferta}',o||jsonb_build_object('estado',r,'resp',z_iso())), updated_at=now() where col='citas' and id=c.id;
   update docs set data=data||jsonb_build_object('estado',r,'resp',z_iso()), updated_at=now() where col='tasaciones' and id=c.id returning data into ta;
   if r='interesado' then
@@ -191,6 +195,23 @@ begin
         coalesce(' Ocasión: '||(o->'vo'->>'modelo')||', '||(o->'vo'->>'cuota')||' €/mes, '||(o->'vo'->>'meses')||' meses.','')))))
     on conflict (col,id) do nothing;
   end if;
+  return true;
+end $$;
+
+-- El cliente aprueba o rechaza desde su enlace una ampliación que el asesor ya le ha enviado
+create or replace function public.cliente_amp(t text, i int, r text) returns boolean language plpgsql security definer set search_path=public as $$
+declare c record; am jsonb; x jsonb; n jsonb;
+begin
+  if t is null or length(t)<20 or i is null or i<0 or r not in ('aprobada','rechazada') then return false; end if;
+  select * into c from docs where col='citas' and data->>'token'=t and data->>'estado' in ('taller','terminada') limit 1 for update;
+  if not found then return false; end if;
+  am:=case when jsonb_typeof(c.data->'ampliaciones')='array' then c.data->'ampliaciones' else '[]'::jsonb end;
+  x:=am->i; if x is null or x->>'estado'<>'pendiente' or coalesce(x->>'enviada','')='' then return false; end if;
+  x:=x||jsonb_build_object('estado',r,'resp',z_iso(),'respPor','Cliente','canal','Panel del cliente');
+  n:=jsonb_set(c.data,array['ampliaciones',i::text],x);
+  if r='aprobada' and z_num(x->'horas')>0 then n:=n||jsonb_build_object('horas',z_num(c.data->'horas')+z_num(x->'horas')); end if;
+  n:=n||jsonb_build_object('hist',(case when jsonb_typeof(c.data->'hist')='array' then c.data->'hist' else '[]'::jsonb end)||jsonb_build_array(jsonb_build_object('f','aviso','h',z_iso(),'txt','el cliente '||case when r='aprobada' then 'aprueba' else 'rechaza' end||' la ampliación','por','Cliente')));
+  update docs set data=n, updated_at=now() where col='citas' and id=c.id;
   return true;
 end $$;
 
@@ -213,6 +234,9 @@ begin
   delete from docs where col='retenciones' and z_num(data->'exp')<z_ms()-3600000;
   if coalesce(p->>'fecha','') !~ '^\d{4}-\d{2}-\d{2}$' or z_min(p->>'hora') is null then return null; end if;
   if (p->>'fecha')::date<z_hoy() or (p->>'fecha')::date>z_hoy()+60 then return null; end if;
+  -- Mismo bloqueo por día que cita_pedir: si la hora ya no cabe, no se retiene (el primero se la queda)
+  perform pg_advisory_xact_lock(hashtext('z77cita'||(p->>'fecha')));
+  if not z_cabe((p->>'fecha')::date,p->>'hora',least(greatest(z_num(p->'min'),15),600)::int,least(greatest(z_num(p->'mec'),0),600)::int,null) then return null; end if;
   insert into docs(col,id,data) values('retenciones',i,jsonb_build_object('fecha',p->>'fecha','hora',p->>'hora','min',least(greatest(z_num(p->'min'),15),600),'mec',least(greatest(z_num(p->'mec'),0),600),'exp',z_ms()+mins*60000));
   return i;
 end $$;
@@ -220,11 +244,39 @@ end $$;
 create or replace function public.cita_soltar(rid text) returns void language sql security definer set search_path=public
 as $$ delete from docs where col='retenciones' and id=rid $$;
 
+-- Consentimiento comercial (solo WhatsApp): uno por teléfono, con texto, versión, fecha, origen y baja
+create or replace function public.z_telk(t text) returns text language sql immutable as $$ select right(regexp_replace(coalesce(t,''),'\D','','g'),9) $$;
+create or replace function public.z_cons(tel text, nombre text, origen text, texto text, ver text) returns void language plpgsql security definer set search_path=public as $$
+declare k text:=z_telk(tel); o jsonb;
+begin
+  if length(k)<9 or z_txt(texto,600)='' then return; end if;
+  select data into o from docs where col='consentimientos' and id=k;
+  o:=coalesce(o,'{}'::jsonb);
+  insert into docs(col,id,data) values('consentimientos',k,o||jsonb_build_object('tel',z_txt(tel,30),'nombre',z_txt(nombre,80),'estado','activo','canal','whatsapp','texto',z_txt(texto,600),'version',z_txt(ver,40),'fecha',z_iso(),'origen',origen,'via','formulario',
+      'token',coalesce(o->>'token',md5(random()::text||clock_timestamp()::text)||left(md5(k||random()::text),8)),
+      'hist',(case when jsonb_typeof(o->'hist')='array' then o->'hist' else '[]'::jsonb end)||jsonb_build_array(jsonb_build_object('f','alta','h',z_iso(),'origen',origen,'via','formulario','version',z_txt(ver,40),'por','Cliente'))))
+    on conflict (col,id) do update set data=excluded.data, updated_at=now();
+end $$;
+-- Baja desde el enlace de un aviso comercial
+create or replace function public.cliente_baja(t text) returns boolean language plpgsql security definer set search_path=public as $$
+declare c record;
+begin
+  if t is null or length(t)<20 then return false; end if;
+  select * into c from docs where col='consentimientos' and data->>'token'=t limit 1 for update;
+  if not found then return false; end if;
+  if c.data->>'estado'<>'baja' then
+    update docs set data=data||jsonb_build_object('estado','baja','baja',z_iso(),'bajaVia','enlace del aviso','hist',(case when jsonb_typeof(data->'hist')='array' then data->'hist' else '[]'::jsonb end)||jsonb_build_array(jsonb_build_object('f','baja','h',z_iso(),'via','enlace del aviso','por','Cliente'))), updated_at=now()
+      where col='consentimientos' and id=c.id;
+  end if;
+  return true;
+end $$;
+
 create or replace function public.cita_pedir(p jsonb, hold text) returns jsonb language plpgsql security definer set search_path=public as $$
 declare f text:=p->>'fecha'; h text:=p->>'hora'; fi jsonb:=z_ficha(p->'ops'); m int; mec int; cod text; i text;
 begin
   if coalesce(f,'') !~ '^\d{4}-\d{2}-\d{2}$' or z_min(h) is null or z_txt(p->>'cliente',80)='' or z_txt(p->>'tel',30)=''
-     or z_txt(p->>'moto',80)='' or z_txt(p->>'matricula',15)='' then return jsonb_build_object('ok',false,'error','datos'); end if;
+     or z_txt(p->>'moto',80)='' or z_txt(p->>'matricula',15)='' or length(regexp_replace(coalesce(p->>'tel',''),'\D','','g'))<9
+     or length(regexp_replace(coalesce(p->>'matricula',''),'[^A-Za-z0-9]','','g'))<4 then return jsonb_build_object('ok',false,'error','datos'); end if;
   if fi is null then return jsonb_build_object('ok',false,'error','operaciones'); end if;
   m:=(fi->>'min')::int; mec:=(fi->>'mec')::int;
   if coalesce(p->>'privacidad','')='' then return jsonb_build_object('ok',false,'error','privacidad'); end if;
@@ -233,24 +285,26 @@ begin
   cod:='Z77-'||upper(left(md5(random()::text),4)); i:='o'||left(md5(random()::text||clock_timestamp()::text),12);
   insert into docs(col,id,data) values('citas',i,jsonb_build_object('estado','pendiente','origen','Online','creada',z_iso(),'fecha',f,'hora',h,'min',m,'mecMin',mec,'horas',round(mec/60.0,2),
     'ops',fi->'ids','trabajo',z_txt(p->>'trabajo',400),'cliente',z_txt(p->>'cliente',80),'tel',z_txt(p->>'tel',30),'email',z_txt(p->>'email',120),
-    'moto',z_txt(p->>'moto',80),'matricula',upper(z_txt(p->>'matricula',15)),'avisos',coalesce((p->>'avisos')::boolean,false),'codigo',cod,
+    'moto',z_txt(p->>'moto',80),'matricula',upper(z_txt(p->>'matricula',15)),'avisos',coalesce((p->>'com')::boolean,false),'com',coalesce((p->>'com')::boolean,false),'comVer',z_txt(p->>'comVer',40),'codigo',cod,
     'criba',(fi->>'criba')::boolean,'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
   delete from docs where col='retenciones' and id=coalesce(hold,'');
+  if coalesce((p->>'com')::boolean,false) then perform z_cons(p->>'tel',p->>'cliente','Cita online',p->>'comTxt',p->>'comVer'); end if;
   return jsonb_build_object('ok',true,'codigo',cod);
 end $$;
 
 create or replace function public.cita_llamar(p jsonb) returns boolean language plpgsql security definer set search_path=public as $$
 begin
-  if z_txt(p->>'nombre',80)='' or z_txt(p->>'tel',30)='' then return false; end if;
+  if z_txt(p->>'nombre',80)='' or length(regexp_replace(coalesce(p->>'tel',''),'\D','','g'))<9 then return false; end if;
   insert into docs(col,id,data) values('contactos','w'||left(md5(random()::text||clock_timestamp()::text),12),
-    jsonb_build_object('canal','Online','nombre',z_txt(p->>'nombre',80),'tel',z_txt(p->>'tel',30),'motivo',z_txt(p->>'motivo',400),'recibido',z_iso(),'privacidad',z_iso()));
+    jsonb_build_object('canal','Online','nombre',z_txt(p->>'nombre',80),'tel',z_txt(p->>'tel',30),'motivo',z_txt(p->>'motivo',400),'recibido',z_iso(),'privacidad',z_iso(),'com',coalesce((p->>'com')::boolean,false)));
+  if coalesce((p->>'com')::boolean,false) then perform z_cons(p->>'tel',p->>'nombre','Te llamamos (web)',p->>'comTxt',p->>'comVer'); end if;
   return true;
 end $$;
 
 -- 8. Quién puede llamar a cada función
 revoke execute on all functions in schema public from public, anon;
-grant execute on function public.cliente_moto(text), public.cliente_recogida(text,text,text), public.cliente_oferta(text,text),
+grant execute on function public.cliente_moto(text), public.cliente_recogida(text,text,text), public.cliente_oferta(text,text), public.cliente_amp(text,int,text), public.cliente_baja(text),
   public.cita_datos(text,text), public.cita_retener(jsonb), public.cita_soltar(text), public.cita_pedir(jsonb,text), public.cita_llamar(jsonb) to anon, authenticated;
 grant execute on function public.entrar(), public.es_staff(), public.es_admin(), public.mi_email() to authenticated;
 
-select 'Listo: Z77 Taller preparado' as resultado;
+select 'Listo: SOC preparado' as resultado;
