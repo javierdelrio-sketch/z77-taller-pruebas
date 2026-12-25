@@ -49,7 +49,38 @@ drop policy if exists docs_borrar on public.docs;
 create policy docs_ver on public.docs for select to authenticated using (public.es_staff() and (col<>'costes' or public.es_admin()));
 create policy docs_crear on public.docs for insert to authenticated with check (public.es_staff() and (col<>'costes' or public.es_admin()));
 create policy docs_cambiar on public.docs for update to authenticated using (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin())) with check (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin()));
-create policy docs_borrar on public.docs for delete to authenticated using (public.es_staff() and (col not in ('costes','fotosrec') or public.es_admin()));
+create policy docs_borrar on public.docs for delete to authenticated using (public.es_staff() and (col not in ('costes','fotosrec','articulos') or public.es_admin()));
+-- Recambios: solo administración ajusta stock (ajuste/merma), archiva o recupera artículos (los borra la regla de arriba)
+-- Guardar solo los campos que cambian (dos aparatos a la vez no se pisan). Usa los permisos normales (RLS).
+create or replace function public.doc_merge(p_col text,p_id text,p_set jsonb,p_unset jsonb,p_base jsonb,p_add jsonb default '{}'::jsonb) returns jsonb language plpgsql security invoker set search_path=public as $$
+declare d jsonb; conf jsonb; k text; v jsonb;
+begin
+  select data into d from docs where col=p_col and id=p_id for update;
+  if not found then
+    d:=coalesce(p_set,'{}'::jsonb);
+    for k,v in select * from jsonb_each(coalesce(p_add,'{}'::jsonb)) loop d:=d||jsonb_build_object(k,v); end loop;
+    insert into docs(col,id,data,updated_at) values(p_col,p_id,d,now());
+    return jsonb_build_object('data',d,'conf','[]'::jsonb);
+  end if;
+  select coalesce(jsonb_agg(key),'[]'::jsonb) into conf from jsonb_each(coalesce(p_base,'{}'::jsonb)) where coalesce(d->key,'null'::jsonb) is distinct from value;
+  d:=(d||coalesce(p_set,'{}'::jsonb))-array(select jsonb_array_elements_text(coalesce(p_unset,'[]'::jsonb)));
+  for k,v in select * from jsonb_each(coalesce(p_add,'{}'::jsonb)) loop
+    d:=d||jsonb_build_object(k,(case when jsonb_typeof(d->k)='array' then d->k else '[]'::jsonb end)||(case when jsonb_typeof(v)='array' then v else jsonb_build_array(v) end));
+  end loop;
+  update docs set data=d,updated_at=now() where col=p_col and id=p_id;
+  return jsonb_build_object('data',d,'conf',conf);
+end $$;
+grant execute on function public.doc_merge(text,text,jsonb,jsonb,jsonb,jsonb) to authenticated;
+
+create or replace function public.z_guarda_rec() returns trigger language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null or public.es_admin() then return new; end if;
+  if new.col='movimientos' and coalesce(new.data->>'tipo','') in ('ajuste','merma') then raise exception 'Solo administración puede ajustar el stock'; end if;
+  if tg_op='UPDATE' and new.col='articulos' and coalesce(old.data->>'activo','true') is distinct from coalesce(new.data->>'activo','true') then raise exception 'Solo administración puede archivar artículos'; end if;
+  return new;
+end $$;
+drop trigger if exists z_guarda_rec on public.docs;
+create trigger z_guarda_rec before insert or update on public.docs for each row execute function public.z_guarda_rec();
 -- Fotos de recepción y de ampliaciones: el equipo las sube; solo administración las cambia o borra (sirven de prueba)
 drop policy if exists staff_ver on public.staff;
 drop policy if exists staff_admin on public.staff;
@@ -86,8 +117,10 @@ as $$ select case when jsonb_typeof(v)='number' then v::text::numeric when jsonb
 create or replace function public.z_ops() returns jsonb language plpgsql stable security definer set search_path=public as $$
 declare it jsonb:=z_cfg('operaciones')->'items';
 begin
-  if jsonb_typeof(it)='array' and jsonb_array_length(it)>0 then return it; end if;
-  return '[{"id":"aceite","nombre":"Cambio de aceite y filtro","min":45,"mec":45,"modo":"online"},{"id":"revmenor","nombre":"Revisión menor / anual","min":90,"mec":90,"modo":"online"},{"id":"revmayor","nombre":"Revisión mayor","min":180,"mec":180,"modo":"online"},{"id":"neudel","nombre":"Neumático delantero","min":45,"mec":45,"modo":"online"},{"id":"neutras","nombre":"Neumático trasero","min":60,"mec":60,"modo":"online"},{"id":"neuambos","nombre":"Neumáticos delantero y trasero","min":90,"mec":90,"modo":"online"},{"id":"pastillas","nombre":"Pastillas de freno (un eje)","min":45,"mec":45,"modo":"online"},{"id":"liqfreno","nombre":"Líquido de frenos","min":60,"mec":60,"modo":"online"},{"id":"arrastre","nombre":"Kit de arrastre o cadena","min":90,"mec":90,"modo":"online"},{"id":"bateria","nombre":"Batería (sustitución)","min":30,"mec":30,"modo":"online"},{"id":"diagnosis","nombre":"Diagnosis o avería","min":120,"mec":120,"modo":"criba"},{"id":"preitv","nombre":"Pre-ITV","min":45,"mec":45,"modo":"online"},{"id":"accesorios","nombre":"Accesorios o montajes","min":60,"mec":60,"modo":"llamar"},{"id":"otra","nombre":"Otra cosa o no lo sé","min":60,"mec":60,"modo":"llamar"}]'::jsonb;
+  if jsonb_typeof(it)='array' and jsonb_array_length(it)>0 then
+    if not exists(select 1 from jsonb_array_elements(it) x where x->>'id'='siniestro') then it:=it||'[{"id":"siniestro","nombre":"Reparación de siniestro (golpe o caída)","min":120,"mec":120,"modo":"criba"}]'::jsonb; end if;
+    return it; end if;
+  return '[{"id":"aceite","nombre":"Cambio de aceite y filtro","min":45,"mec":45,"modo":"online"},{"id":"revmenor","nombre":"Revisión menor / anual","min":90,"mec":90,"modo":"online"},{"id":"revmayor","nombre":"Revisión mayor","min":180,"mec":180,"modo":"online"},{"id":"neudel","nombre":"Neumático delantero","min":45,"mec":45,"modo":"online"},{"id":"neutras","nombre":"Neumático trasero","min":60,"mec":60,"modo":"online"},{"id":"neuambos","nombre":"Neumáticos delantero y trasero","min":90,"mec":90,"modo":"online"},{"id":"pastillas","nombre":"Pastillas de freno (un eje)","min":45,"mec":45,"modo":"online"},{"id":"liqfreno","nombre":"Líquido de frenos","min":60,"mec":60,"modo":"online"},{"id":"arrastre","nombre":"Kit de arrastre o cadena","min":90,"mec":90,"modo":"online"},{"id":"bateria","nombre":"Batería (sustitución)","min":30,"mec":30,"modo":"online"},{"id":"diagnosis","nombre":"Diagnosis o avería","min":120,"mec":120,"modo":"criba"},{"id":"siniestro","nombre":"Reparación de siniestro (golpe o caída)","min":120,"mec":120,"modo":"criba"},{"id":"preitv","nombre":"Pre-ITV","min":45,"mec":45,"modo":"online"},{"id":"accesorios","nombre":"Accesorios o montajes","min":60,"mec":60,"modo":"llamar"},{"id":"otra","nombre":"Otra cosa o no lo sé","min":60,"mec":60,"modo":"llamar"}]'::jsonb;
 end $$;
 
 -- Ficha de una cita con varias operaciones: suma de tiempos menos el solape; diagnosis sola y mínimo 120 min. null = no vale.
@@ -291,7 +324,7 @@ begin
   insert into docs(col,id,data) values('citas',i,jsonb_build_object('estado','pendiente','origen','Online','creada',z_iso(),'fecha',f,'hora',h,'min',m,'mecMin',mec,'horas',round(mec/60.0,2),
     'ops',fi->'ids','trabajo',z_txt(p->>'trabajo',400),'cliente',z_txt(p->>'cliente',80),'tel',z_txt(p->>'tel',30),'email',z_txt(p->>'email',120),
     'moto',z_txt(p->>'moto',80),'matricula',upper(z_txt(p->>'matricula',15)),'avisos',coalesce((p->>'com')::boolean,false),'com',coalesce((p->>'com')::boolean,false),'comVer',z_txt(p->>'comVer',40),'codigo',cod,
-    'criba',(fi->>'criba')::boolean,'rq',left(coalesce(p->>'rq',''),40),'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
+    'criba',(fi->>'criba')::boolean,'rq',left(coalesce(p->>'rq',''),40),'sini',case when p ? 'siniSeg' then jsonb_build_object('seguro',case when p->>'siniSeg' in ('si','no','nose') then p->>'siniSeg' else '' end,'compania',z_txt(p->>'siniCia',80)) end,'neu',case when coalesce(p->>'neuMed','')<>'' or coalesce(p->>'neuMarca','')<>'' then jsonb_build_object('medida',z_txt(p->>'neuMed',120),'marca',z_txt(p->>'neuMarca',80)) end,'privacidad',z_iso(),'pref','Pidió online el '||f||' a las '||h,'entregaAuto',true));
   delete from docs where col='retenciones' and id=coalesce(hold,'');
   if coalesce((p->>'com')::boolean,false) then perform z_cons(p->>'tel',p->>'cliente','Cita online',p->>'comTxt',p->>'comVer'); end if;
   return jsonb_build_object('ok',true,'codigo',cod);
